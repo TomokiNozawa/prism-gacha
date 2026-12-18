@@ -128,15 +128,41 @@ def update_all_cache_busters(new_ver: str) -> int:
     return count
 
 
+def _version_const_pattern(name: str) -> "re.Pattern[str]":
+    """`const NAME = '1.7.0f';` の定義行。 引用符は ' と " のどちらでも受ける。
+    2026-05-10 に手修正で " に変わって以降、 ' だけを見る旧パターンが一致せず、 同期が黙って止まっていた
+    (SW_VERSION / IMG_CACHE_VERSION が 1.6.0 系のまま v1.7.0f まで進んだ)。"""
+    return re.compile(r"(const\s+" + re.escape(name) + r"\s*=\s*)(['\"])[\w.]+\2;")
+
+
+def version_const_targets() -> list[tuple[Path, str]]:
+    return [(SW_JS, "SW_VERSION"), (SCRIPT_JS, "IMG_CACHE_VERSION")]
+
+
+def missing_version_consts() -> list[str]:
+    """同期対象の定数のうち、 定義行が見つからないもの (ファイルが無い場合は対象外)。 空なら全部同期できる。"""
+    missing = []
+    for path, name in version_const_targets():
+        if path.exists() and not _version_const_pattern(name).search(path.read_text(encoding="utf-8")):
+            missing.append(f"{path.name} の const {name}")
+    return missing
+
+
+def _sync_version_const(path: Path, name: str, new_ver: str) -> None:
+    """定義行の値だけを new_ver に書き換える (引用符は元のまま)。"""
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    text2 = _version_const_pattern(name).sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{new_ver}{m.group(2)};", text, count=1)
+    if text != text2:
+        path.write_text(text2, encoding="utf-8")
+        print(f"  {name}: {path.name}")
+
+
 def update_sw_version(new_ver: str) -> None:
     """sw.js の SW_VERSION を version 同期"""
-    if not SW_JS.exists():
-        return
-    text = SW_JS.read_text(encoding="utf-8")
-    text2 = re.sub(r"const\s+SW_VERSION\s*=\s*'[\w.]+';", f"const SW_VERSION = '{new_ver}';", text)
-    if text != text2:
-        SW_JS.write_text(text2, encoding="utf-8")
-        print(f"  SW_VERSION: sw.js")
+    _sync_version_const(SW_JS, "SW_VERSION", new_ver)
 
 
 def update_version_json(data: dict, new_ver: str, mode: str, notes: list[str] | None,
@@ -250,17 +276,7 @@ def update_img_cache_version(new_ver: str) -> None:
     """script.js の IMG_CACHE_VERSION を version 同期 (野沢さん指示 2026-05-06、
     旧 date-suffix で 5/6 まで bump 漏れ → 場所画像 SW cache が古版で 404 をキャッシュ
     して反映されない事故対策)。"""
-    if not SCRIPT_JS.exists():
-        return
-    text = SCRIPT_JS.read_text(encoding="utf-8")
-    text2 = re.sub(
-        r"const\s+IMG_CACHE_VERSION\s*=\s*'[\w.]+';",
-        f"const IMG_CACHE_VERSION = '{new_ver}';",
-        text,
-    )
-    if text != text2:
-        SCRIPT_JS.write_text(text2, encoding="utf-8")
-        print(f"  IMG_CACHE_VERSION: script.js")
+    _sync_version_const(SCRIPT_JS, "IMG_CACHE_VERSION", new_ver)
 
 
 def git_branch() -> str:
@@ -327,6 +343,13 @@ def main() -> int:
         for n in args.note:
             print(f"  - {n}")
     print()
+
+    # どのファイルも書き換える前に、 同期対象の定数が見つかるか確かめる (見つからないまま進めると同期漏れに気付けない)
+    missing = missing_version_consts()
+    if missing:
+        print("❌ ERROR: version と同期する定数の定義行が見つからない: " + " / ".join(missing), file=sys.stderr)
+        print("   `const NAME = '1.7.0f';` の形 (引用符は ' か \") に直してから実行する。 何も変更していません。", file=sys.stderr)
+        return 1
 
     if args.dry_run:
         print("[dry-run] ファイルは変更しません")

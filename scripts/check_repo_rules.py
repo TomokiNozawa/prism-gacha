@@ -1549,21 +1549,37 @@ def check_img_cache_version_sync():
             ver = scheduled_ver
     except Exception:
         return 0
-    text = script_path.read_text(encoding="utf-8")
-    m = re.search(r"const\s+IMG_CACHE_VERSION\s*=\s*'([\w.]+)'", text)
-    if not m:
-        return 0
-    img_ver = m.group(1)
-    # scheduled モード中の修正用 suffix (1.5.0a 等) も許容 (cache buster ルール7-26 と同条件)
-    if img_ver != ver and not re.match(r"^" + re.escape(ver) + r"[a-z]+$", img_ver):
-        violations.append(
-            f"[ルール7-28 IMG_CACHE_VERSION 不一致 BLOCKER] script.js IMG_CACHE_VERSION='{img_ver}' "
-            f"が version.json version='{ver}' と 不一致。\n"
-            f"      → 場所画像/挿絵が SW cache で 古版 (?v={img_ver}) のまま固定化される事故 (5/4-5/6 5日間 bump 漏れ事故 再発防止)\n"
-            f"      → bump_version.py dev-suffix or chapter/patch/season で 自動同期 可能"
-        )
-        return 1
-    return 0
+    # 2026-12-18 修正: 引用符は ' と " の両方を受ける + sw.js の SW_VERSION も同じ基準で検査する + 定義行が
+    # 見つからない時も BLOCKER にする。 2026-05-10 に手修正で " に変わって以降、 ' だけを見る旧パターンが一致せず
+    # 「検査対象なし」 で素通りし、 bump_version.py の同期も同じ理由で止まっていた (両定数が 1.6.0 系のまま v1.7.0f まで進行)。
+    # SW_VERSION が上がらないと静的 cache (CSS/JS) の名前が変わらず、 既存ユーザーに古い CSS/JS が返り続ける。
+    found = 0
+    for path, name, harm in (
+        (script_path, "IMG_CACHE_VERSION", "場所画像/挿絵が 古版 の cache buster のまま固定化される (5/4-5/6 5日間 bump 漏れ事故 再発防止)"),
+        (ROOT / "sw.js", "SW_VERSION", "静的 cache (CSS/JS) が作り直されず、 既存ユーザーに古い CSS/JS が返り続ける"),
+    ):
+        if not path.exists():
+            continue
+        m = re.search(r"const\s+" + name + r"\s*=\s*(['\"])([\w.]+)\1", path.read_text(encoding="utf-8"))
+        if not m:
+            violations.append(
+                f"[ルール7-28 {name} 定義なし BLOCKER] {path.name} に `const {name} = '…';` の定義行が見つからない。\n"
+                f"      → 検査も bump_version.py の同期もできない状態 (黙って素通りさせない)\n"
+                f"      → `const {name} = '{ver}';` の形に直す"
+            )
+            found += 1
+            continue
+        cur = m.group(2)
+        # scheduled モード中の修正用 suffix (1.5.0a 等) も許容 (cache buster ルール7-26 と同条件)
+        if cur != ver and not re.match(r"^" + re.escape(ver) + r"[a-z]+$", cur):
+            violations.append(
+                f"[ルール7-28 {name} 不一致 BLOCKER] {path.name} {name}='{cur}' "
+                f"が version.json version='{ver}' と 不一致。\n"
+                f"      → {harm}\n"
+                f"      → bump_version.py dev-suffix or chapter/patch/season で 自動同期 可能"
+            )
+            found += 1
+    return found
 
 
 def check_location_images_exist():
@@ -1839,7 +1855,7 @@ if scope_match('deploy'):
     n7_26 = check_cache_buster_format()
     print(f"  ルール7-26 (cache buster = version 完全同期): {n7_26}件 検査 [BLOCKER]")
     n7_28 = check_img_cache_version_sync()
-    print(f"  ルール7-28 (IMG_CACHE_VERSION = version 完全同期): {n7_28}件 検査 [BLOCKER]")
+    print(f"  ルール7-28 (IMG_CACHE_VERSION / SW_VERSION = version 完全同期): {n7_28}件 検出 [BLOCKER]")
 n7_29 = check_location_images_exist()
 print(f"  ルール7-29 (LOCATION_CONFIG 画像 実在): {n7_29}件 検査 [BLOCKER]")
 n7_30 = check_relations_coverage()
