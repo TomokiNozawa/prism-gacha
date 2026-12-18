@@ -53,6 +53,49 @@ if SCOPE not in VALID_SCOPES:
 print(f"🔍 check_repo_rules.py scope='{SCOPE}'")
 print()
 
+# === CI モード (2026-12-18 追加、 GitHub Actions .github/workflows/check.yml 用) ===
+# 環境変数 CHECK_BASE_REF が設定された時だけ有効。 commit 時点 (作業ツリー / staged / HEAD / MERGE_HEAD) を前提にした
+# ルール (7-24 / 7-25 / 7-57 / 7-59 / 7-60 / 7-61) を「CHECK_BASE_REF のコミット と HEAD の比較」 に切り替える。
+# 比較できない時 (新規ブランチ・比較元が取れない・force push 等) は「SKIP (CI)」 と表示して飛ばす (誤検知で落とさない)。
+# 未設定 (pre-commit / 手動実行) の時は従来と完全に同じ動き。
+import os
+CI_BASE_RAW = os.environ.get("CHECK_BASE_REF", "").strip()
+CI_MODE = bool(CI_BASE_RAW)
+CI_BASE = None          # 比較元 commit の SHA (使えない時は None)
+CI_BASE_REASON = ""     # CI_BASE が None の理由 (SKIP 表示用)
+
+
+def _ci_git(args):
+    """CI モード用 git ヘルパー: 成功時は stdout (strip 済、 空文字あり)、 失敗時は None"""
+    r = subprocess.run(["git", "-C", str(ROOT)] + args,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return (r.stdout or "").strip() if r.returncode == 0 else None
+
+
+def _ci_skip_line(label, reason):
+    print(f"  {label}: SKIP (CI) — {reason}")
+
+
+if CI_MODE:
+    _ci_head = _ci_git(["rev-parse", "HEAD"])
+    if CI_BASE_RAW.lower() == "none" or re.fullmatch(r"0+", CI_BASE_RAW):
+        CI_BASE_REASON = "比較元なし (新規ブランチ等)"
+    else:
+        _ci_sha = _ci_git(["rev-parse", "--verify", "-q", CI_BASE_RAW + "^{commit}"])
+        if not _ci_sha:
+            CI_BASE_REASON = f"比較元 '{CI_BASE_RAW}' が取得できない"
+        elif _ci_sha == _ci_head:
+            CI_BASE_REASON = "比較元が HEAD と同じ"
+        elif _ci_git(["merge-base", "--is-ancestor", _ci_sha, "HEAD"]) is None:
+            CI_BASE_REASON = "比較元が HEAD の祖先でない (force push 等)"
+        else:
+            CI_BASE = _ci_sha
+    if CI_BASE:
+        print(f"🤖 CI モード: CHECK_BASE_REF={CI_BASE_RAW} → 比較元 {CI_BASE[:7]}..HEAD で commit 時点ルールを検査")
+    else:
+        print(f"🤖 CI モード: CHECK_BASE_REF={CI_BASE_RAW} → {CI_BASE_REASON}。 比較元が要るルールは SKIP (CI)")
+    print()
+
 
 # scope ヘルパー: 「all モード or 該当 scope に含まれる」 場合のみ True
 def scope_match(*target_scopes):
@@ -1213,7 +1256,11 @@ print(f"  ルール7-22 (章 新派閥 FACTIONS 登録): {n7_22}派閥 検査 [B
 def _current_branch():
     r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip() if r.returncode == 0 else ""
+    br = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if CI_MODE and br in ("", "HEAD"):
+        # CI で detached HEAD の時は GitHub Actions の push 先ブランチ名を使う
+        br = os.environ.get("GITHUB_REF_NAME", "").strip() or br
+    return br
 
 def _read_version_at(ref):
     """指定 ref の version.json から version を読む。 取れなければ None"""
@@ -1303,6 +1350,12 @@ def check_dev_suffix_progression():
     except Exception:
         return 0
     parent_ver = _read_version_at("HEAD")  # 親 commit (今 commit が積まれる前)
+    return _suffix_progression_core(cur_ver, parent_ver, lambda: _read_last_dev_suffix_at("HEAD"))
+
+
+def _suffix_progression_core(cur_ver, parent_ver, read_parent_last_dev, note=""):
+    """ルール7-25 の判定本体 (pre-commit: 作業ツリー vs HEAD / CI: 各 commit vs その親)。
+    note は CI で違反メッセージ末尾に付ける commit 表示 (pre-commit では空 = 従来と同じ文面)。"""
     if parent_ver is None or parent_ver == cur_ver:
         # 初回 commit or 同じ (= bump し忘れ)、 同じなら別ルール (7-23) で検出
         return 0
@@ -1318,7 +1371,7 @@ def check_dev_suffix_progression():
             violations.append(
                 f"[ルール7-25 dev suffix リセット 不正 BLOCKER] X.Y.Z bump 後 ({parent_ver} → {cur_ver}) の dev suffix は 'a' で開始必須。\n"
                 f"      → 期待: {cur_base}a / 実際: {cur_ver}\n"
-                f"      → main merge 直後の dev は a から再開する仕様 (野沢さん指示 2026-05-05)"
+                f"      → main merge 直後の dev は a から再開する仕様 (野沢さん指示 2026-05-05)" + note
             )
             return 1
         return 0
@@ -1326,7 +1379,7 @@ def check_dev_suffix_progression():
     # かつ lastDevSuffix が残っている場合 (緊急 hotfix sed strip 後の同 X.Y.Z 系列継続) は、
     # lastDevSuffix を seed に increment 期待 (例: par='1.4.4' + lastDevSuffix='h' → cur='1.4.4i')
     if not par_suffix:
-        parent_last_dev = _read_last_dev_suffix_at("HEAD")
+        parent_last_dev = read_parent_last_dev()
         if parent_last_dev:
             expected = _increment_suffix(parent_last_dev)
             if cur_suffix != expected:
@@ -1334,7 +1387,7 @@ def check_dev_suffix_progression():
                     f"[ルール7-25 dev suffix 案A 不正増分 BLOCKER] {parent_ver} (lastDevSuffix='{parent_last_dev}') → {cur_ver} は不正。\n"
                     f"      → 期待: {par_base}{expected} (lastDevSuffix '{parent_last_dev}' を 1段階 increment)\n"
                     f"      → 案A 連続管理 (緊急 hotfix sed strip 後で 同 X.Y.Z 系列継続時) の挙動。\n"
-                    f"      → bump_version.py dev-suffix で自動進行可能"
+                    f"      → bump_version.py dev-suffix で自動進行可能" + note
                 )
                 return 1
             return 0
@@ -1344,10 +1397,37 @@ def check_dev_suffix_progression():
             f"[ルール7-25 dev suffix 不正増分 BLOCKER] {parent_ver} → {cur_ver} は不正。\n"
             f"      → 期待: {par_base}{expected} (前 suffix '{par_suffix}' を 1段階 increment)\n"
             f"      → 仕様: a→b→...→z→aa→ab→...→az→ba→...→zz→aaa (skip / 後退 / 同一 全て NG)\n"
-            f"      → bump_version.py dev-suffix で自動進行可能 (野沢さん指示 2026-05-05)"
+            f"      → bump_version.py dev-suffix で自動進行可能 (野沢さん指示 2026-05-05)" + note
         )
         return 1
     return 0
+
+
+def check_dev_suffix_progression_ci():
+    """ルール7-25 の CI 版: 比較元..HEAD の first-parent 各 commit を「その commit vs 親 commit」 で判定する
+    (= 各 commit の pre-commit 時点と同じ比較)。 push に複数 commit があっても 1段階ずつ見るので誤検知しない。
+    origin/main に含まれる commit (dev を main に揃えた fast-forward 等、 main 上で作られた commit) は対象外。
+    戻り値: (検査 commit 数, SKIP 理由 or None)"""
+    if _current_branch() != "dev":
+        return 0, None
+    if CI_BASE is None:
+        return 0, CI_BASE_REASON
+    if _ci_git(["rev-parse", "--verify", "-q", "origin/main^{commit}"]) is None:
+        return 0, "origin/main が無く、 main 由来の commit を区別できない"
+    commits = (_ci_git(["rev-list", "--first-parent", "--reverse", f"{CI_BASE}..HEAD"]) or "").split()
+    checked = 0
+    for c in commits:
+        if _ci_git(["merge-base", "--is-ancestor", c, "origin/main"]) is not None:
+            continue
+        cur_ver = _read_version_at(c)
+        if cur_ver is None:
+            continue
+        checked += 1
+        subj = _ci_git(["log", "-1", "--format=%h %s", c]) or c[:7]
+        _suffix_progression_core(cur_ver, _read_version_at(f"{c}^1"),
+                                 lambda c=c: _read_last_dev_suffix_at(f"{c}^1"),
+                                 note=f"\n      → (CI) 該当 commit: {subj[:100]}")
+    return checked, None
 
 
 def check_dev_ahead_needs_suffix():
@@ -1698,10 +1778,11 @@ def check_main_version_bumped():
         cur_scheduled = (cur_data.get("scheduledRelease") or {}).get("version")
     except Exception:
         return 0
-    # 親 commit の version.json を 取得
+    # 親 commit の version.json を 取得 (CI では 比較元 commit = push 前の main)
+    parent_ref = CI_BASE if CI_MODE else "HEAD"
     try:
         head_text = subprocess.check_output(
-            ["git", "show", "HEAD:version.json"], stderr=subprocess.DEVNULL, cwd=str(ROOT)
+            ["git", "show", f"{parent_ref}:version.json"], stderr=subprocess.DEVNULL, cwd=str(ROOT)
         ).decode("utf-8")
         parent_data = json.loads(head_text)
         parent_ver = parent_data.get("version", "")
@@ -1731,12 +1812,30 @@ def check_main_version_bumped():
 if scope_match('deploy'):
     n7_23 = check_dev_version_suffix()
     print(f"  ルール7-23 (dev version suffix bump): {n7_23}件 検査 [BLOCKER]")
-    n7_24 = check_main_version_bumped()
-    print(f"  ルール7-24 (main version bump 必須): {n7_24}件 検査 [BLOCKER]")
-    n7_25 = check_dev_suffix_progression()
-    print(f"  ルール7-25 (dev suffix 1段階 increment): {n7_25}件 検査 [BLOCKER]")
-    n7_56 = check_dev_ahead_needs_suffix()
-    print(f"  ルール7-56 (dev 先行時 サフィックス必須): {n7_56}件 検査 [BLOCKER]")
+    if not CI_MODE:
+        n7_24 = check_main_version_bumped()
+        print(f"  ルール7-24 (main version bump 必須): {n7_24}件 検査 [BLOCKER]")
+        n7_25 = check_dev_suffix_progression()
+        print(f"  ルール7-25 (dev suffix 1段階 increment): {n7_25}件 検査 [BLOCKER]")
+        n7_56 = check_dev_ahead_needs_suffix()
+        print(f"  ルール7-56 (dev 先行時 サフィックス必須): {n7_56}件 検査 [BLOCKER]")
+    else:
+        # CI: 7-24 は 比較元 (push 前) と HEAD を比較、 7-25 は 比較元..HEAD の各 commit を親と比較
+        if _current_branch() == "main" and CI_BASE is None:
+            _ci_skip_line("ルール7-24 (main version bump 必須)", CI_BASE_REASON)
+        else:
+            n7_24 = check_main_version_bumped()
+            print(f"  ルール7-24 (main version bump 必須): {n7_24}件 検査 [BLOCKER] (CI: 比較元 vs HEAD)")
+        n7_25, _skip = check_dev_suffix_progression_ci()
+        if _skip:
+            _ci_skip_line("ルール7-25 (dev suffix 1段階 increment)", _skip)
+        else:
+            print(f"  ルール7-25 (dev suffix 1段階 increment): {n7_25}commit 検査 [BLOCKER] (CI: 比較元..HEAD の各 commit)")
+        if _current_branch() == "dev" and _ci_git(["merge-base", "HEAD", "origin/main"]) is None:
+            _ci_skip_line("ルール7-56 (dev 先行時 サフィックス必須)", "origin/main との共通祖先が取れない (origin/main 未取得 / 浅い clone)")
+        else:
+            n7_56 = check_dev_ahead_needs_suffix()
+            print(f"  ルール7-56 (dev 先行時 サフィックス必須): {n7_56}件 検査 [BLOCKER]")
     n7_26 = check_cache_buster_format()
     print(f"  ルール7-26 (cache buster = version 完全同期): {n7_26}件 検査 [BLOCKER]")
     n7_28 = check_img_cache_version_sync()
@@ -1963,7 +2062,7 @@ def check_prompt_body_meta_pollution():
     NG ワード: 野沢 / Claude 内部 / 位置整合メモ / 伏線視覚化 / 本文行 / コード参照 /
               STORY/s1c / LOCATION_CONFIG / STORY_LOCATION_INLINE_CONFIG / CHAR_FACTION
     """
-    target_dirs = [ROOT / "prompt"]
+    target_dirs = [ROOT / "content" / "prompt"]  # 2026-12-18: 旧 prompt/ (2026-05-06 に content/prompt/ へ移動) を修正
     NG = ['野沢', 'Claude 内部', 'Claude内部', '位置整合メモ', '伏線視覚化',
           '本文行', 'コード参照', 'STORY/s1c', 'LOCATION_CONFIG',
           'STORY_LOCATION_INLINE_CONFIG', 'CHAR_FACTION']
@@ -3284,7 +3383,7 @@ def check_box_sync_drift():
         return 0
     # 検査対象 (高速、 大事なもののみ)
     rel_targets = []
-    for sub in ("prompt", "STORY"):
+    for sub in ("content/prompt", "content/story"):  # 2026-12-18: 旧 prompt/ STORY/ を修正
         for p in (ROOT / sub).rglob("*.md"):
             if p.is_file():
                 rel_targets.append(p.relative_to(ROOT))
@@ -3350,7 +3449,7 @@ def check_paired_char_ref_attach():
         "like " "the reference", "as in the reference", "as shown in the reference",
     ]
     found_violations = 0
-    for prompt_path in sorted((ROOT / "prompt").glob("characters/s1c*.md")):
+    for prompt_path in sorted((ROOT / "content" / "prompt").glob("characters/s1c*.md")):  # 2026-12-18: 旧 prompt/ を修正
         text = prompt_path.read_text(encoding="utf-8")
         # `### N.` でセクション分割
         sections = re.split(r'(?=^### \d+\. )', text, flags=re.M)
@@ -3456,7 +3555,7 @@ def check_admin_bgm_labels():
     """ルール10 (WARNING 2026-05-04): prompt/bgm/ 配下の全 BGM が admin.html の BGM_LABELS に登録済確認。
     新章 BGM プロンプト追加時に admin の display label 更新漏れを警告 (再生回数統計の表示に必要)。"""
     admin_path = ROOT / "admin.html"
-    bgm_dir = ROOT / "prompt" / "bgm"
+    bgm_dir = ROOT / "content" / "prompt" / "bgm"  # 2026-12-18: 旧 prompt/bgm を修正
     if not admin_path.exists() or not bgm_dir.exists():
         return 0
     admin_text = admin_path.read_text(encoding="utf-8")
@@ -3523,7 +3622,12 @@ def _json_at(spec):
 
 def _version_json_candidates():
     """コミット対象になりうる version.json (staged 版 / 作業ツリー版) のうち HEAD と内容が違うものを返す。
-    pre-commit では staged 版が本命、 手動実行 (check all) では未 stage の作業ツリー版も検査する。"""
+    pre-commit では staged 版が本命、 手動実行 (check all) では未 stage の作業ツリー版も検査する。
+    CI モードでは (比較元 commit の版, [("HEAD", HEAD の版)]) を返す (staged / 作業ツリーは HEAD と同じなので見ない)。"""
+    if CI_MODE:
+        base = _json_at(f"{CI_BASE}:version.json") if CI_BASE else None
+        head_now = _json_at("HEAD:version.json")
+        return base, ([("HEAD", head_now)] if head_now is not None else [])
     head = _json_at("HEAD:version.json")
     cands = []
     seen = []
@@ -3571,7 +3675,14 @@ def check_changelog_entry_protect():
     if head is None or not cands:
         return 0
     refs = [("HEAD", head)]
-    if _git_out(["rev-parse", "-q", "--verify", "MERGE_HEAD"]):
+    if CI_MODE:
+        # CI: 比較元 (push 前) に加え、 push に含まれる merge commit の取り込み側 (^2) = pre-commit 時の MERGE_HEAD 相当
+        refs = [(f"比較元 {CI_BASE[:7]}", head)]
+        for mc in (_git_out(["rev-list", "--first-parent", "--merges", f"{CI_BASE}..HEAD"]) or "").split():
+            mj = _json_at(f"{mc}^2:version.json")
+            if mj is not None:
+                refs.append((f"merge {mc[:7]} の取り込み側", mj))
+    elif _git_out(["rev-parse", "-q", "--verify", "MERGE_HEAD"]):
         mh = _json_at("MERGE_HEAD:version.json")
         if mh is not None:
             refs.append(("MERGE_HEAD", mh))
@@ -3728,9 +3839,15 @@ def check_conflict_markers():
     """
     hits = []
     checked = 0
-    staged = (_git_out(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]) or "").splitlines()
-    unstaged = (_git_out(["diff", "--name-only", "--diff-filter=ACMR"]) or "").splitlines()
-    targets = [(p, "staged") for p in staged if p] + [(p, "作業ツリー") for p in unstaged if p and p not in staged]
+    if CI_MODE:
+        # CI: 比較元..HEAD で追加・変更されたファイルの中身 (= 作業ツリー = HEAD) を検査
+        changed = (_git_out(["diff", "--name-only", "--no-renames", "--diff-filter=ACM", CI_BASE, "HEAD"]) or "").splitlines()
+        staged = []
+        targets = [(p, f"{CI_BASE[:7]}..HEAD") for p in changed if p]
+    else:
+        staged = (_git_out(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]) or "").splitlines()
+        unstaged = (_git_out(["diff", "--name-only", "--diff-filter=ACMR"]) or "").splitlines()
+        targets = [(p, "staged") for p in staged if p] + [(p, "作業ツリー") for p in unstaged if p and p not in staged]
     for path, where in targets:
         if path.startswith("node_modules/"):
             continue
@@ -3764,7 +3881,12 @@ def check_conflict_markers():
     return checked
 
 
-if scope_match('deploy'):
+if scope_match('deploy') and CI_MODE and CI_BASE is None:
+    # CI で比較元が無い (新規ブランチ等) → 比較元が要るルールは誤検知を避けて飛ばす
+    for _label in ("ルール7-57 (changelog entry 消失防止)", "ルール7-59 (scheduledRelease 構造消失)",
+                   "ルール7-60 (version 降格禁止)", "ルール7-61 (競合マーカー残存)"):
+        _ci_skip_line(_label, CI_BASE_REASON)
+elif scope_match('deploy'):
     n7_57 = check_changelog_entry_protect()
     print(f"  ルール7-57 (changelog entry 消失防止): {n7_57}件 検出 [BLOCKER]")
     n7_59 = check_scheduled_release_preserved()

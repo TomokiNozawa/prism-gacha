@@ -1,0 +1,60 @@
+# Prismaera 公開前チェック (scripts/check.sh) を push のたびに回す。
+# pre-commit hook (.githooks/pre-commit) を通らない push (--no-verify / hook 未設定の PC) の取りこぼし防止。
+#
+# - job に if: を付けない (スキップは成功扱いになるため)。 job 名は固定の `check`
+# - secrets は使わない。 権限は読み取りのみ
+# - 取得: 履歴全体は 1.1GB あるので blob を取らない partial clone (filter: blob:none)。
+#   commit と tree だけの全履歴 (約1-2MB) + HEAD の checkout 分の blob だけを取る。
+#   → origin/main (ルール7-23 / 7-56) と push 前のコミット (CHECK_BASE_REF) が必ず手元にあり、
+#     共通祖先・祖先判定が浅い clone の深さに左右されない。
+#     比較に要る過去の version.json 等の blob は git が必要な時だけ取りに行く。
+
+name: check
+
+on:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (全履歴の commit/tree のみ、 blob は必要時に取得)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 比較元 (push 前のコミット) を決める
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -u
+          # 新規ブランチ: before が全ゼロ → 比較元なし (比較元が要るルールは SKIP (CI))
+          if [ -z "${BEFORE}" ] || [ -z "$(printf '%s' "${BEFORE}" | tr -d '0')" ]; then
+            echo "比較元なし (新規ブランチ等): before='${BEFORE}'"
+            echo "CHECK_BASE_REF=none" >> "$GITHUB_ENV"
+          # 手元に無い (force push で消えた等) → 1回だけ取りに行き、 だめなら比較元なし
+          elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null \
+               || git fetch --no-tags --filter=blob:none origin "${BEFORE}" 2>/dev/null; then
+            echo "比較元: ${BEFORE}"
+            echo "CHECK_BASE_REF=${BEFORE}" >> "$GITHUB_ENV"
+          else
+            echo "比較元 ${BEFORE} が取得できない → 比較元なし"
+            echo "CHECK_BASE_REF=none" >> "$GITHUB_ENV"
+          fi
+          git rev-parse --verify -q origin/main >/dev/null && echo "origin/main: $(git rev-parse --short origin/main)" || echo "⚠️ origin/main なし"
+          echo "branch: $(git rev-parse --abbrev-ref HEAD) / HEAD: $(git rev-parse --short HEAD)"
+
+      - name: bash scripts/check.sh
+        run: bash scripts/check.sh

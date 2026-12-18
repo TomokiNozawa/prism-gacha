@@ -18,9 +18,13 @@
 Usage:
   py scripts/check_prompt_rules.py            # 全ファイル検査 (既存負債も含めて全件表示、 違反あれば exit 1)
   py scripts/check_prompt_rules.py --staged   # staged の prompt md だけ検査 (pre-commit 用、 staged 版の中身で判定)
+  py scripts/check_prompt_rules.py --baseline scripts/check_prompt_rules.baseline.txt
+                                              # 許可リスト (既存の違反) に無い「新しい違反」 だけを失敗にする (scripts/check.sh / CI 用)
+  py scripts/check_prompt_rules.py --write-baseline scripts/check_prompt_rules.baseline.txt
+                                              # 現在の全違反を許可リストに書き出す (棚上げの更新。 野沢さん確認のうえで使う)
   PYTHONIOENCODING=utf-8 推奨 (絵文字/日本語出力のため)
 
-Exit: 0 (全合格) / 1 (違反あり)
+Exit: 0 (全合格 / --baseline 時は新しい違反なし) / 1 (違反あり / --baseline 時は新しい違反あり)
 
 Pre-commit フック (.githooks/pre-commit) から --staged で自動呼出。
 """
@@ -40,6 +44,25 @@ ANATOMY = "CRITICAL ANATOMY REQUIREMENTS"
 ATTACH_MARKERS = ("添付画像", "添付リファ", "必ず添付してください", "[Attached")
 NO_ATTACH_WORDS = ("なし", "不要", "no character body")
 STAGED_ONLY = "--staged" in sys.argv
+
+
+def _opt_value(name):
+    """`--name FILE` / `--name=FILE` の値 (無ければ None)"""
+    for i, a in enumerate(sys.argv):
+        if a == name and i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+        if a.startswith(name + "="):
+            return a.split("=", 1)[1]
+    return None
+
+
+BASELINE = _opt_value("--baseline")
+WRITE_BASELINE = _opt_value("--write-baseline")
+
+
+def violation_key(v):
+    """許可リストの照合キー = 違反メッセージの1行目 (例: `[ルール2 ANATOMY] content/prompt/... :: 【2】xxx.png — ...`)"""
+    return v.split("\n", 1)[0].strip()
 
 
 def target_paths():
@@ -107,6 +130,44 @@ for path, text in texts.items():
             violations.append(f"[ルール1 末尾文言] {rel} :: {title}\n      → missing 末尾文言「{SUFFIX}」")
 
 mode = "staged" if STAGED_ONLY else "全件"
+
+if WRITE_BASELINE:
+    keys = sorted({violation_key(v) for v in violations})
+    with open(WRITE_BASELINE, "w", encoding="utf-8", newline="\n") as f:
+        f.write("# check_prompt_rules.py の許可リスト (既存の違反の棚上げ)。 1行 = 違反メッセージの1行目。\n")
+        f.write("# ここに無い違反だけが scripts/check.sh (CI) で失敗になる。 直したら行を消す (残っていても害は無い)。\n")
+        f.write("# 再生成: py scripts/check_prompt_rules.py --write-baseline scripts/check_prompt_rules.baseline.txt\n")
+        for k in keys:
+            f.write(k + "\n")
+    print(f"📝 許可リストを書き出し: {WRITE_BASELINE} ({len(keys)}件 / 検査 {checked}セクション, {mode})")
+    sys.exit(0)
+
+if BASELINE is not None:
+    try:
+        with open(BASELINE, encoding="utf-8") as f:
+            allowed = {ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")}
+    except OSError as e:
+        print(f"❌ 許可リストが読めない: {BASELINE} ({e})")
+        sys.exit(1)
+    known = [v for v in violations if violation_key(v) in allowed]
+    new = [v for v in violations if violation_key(v) not in allowed]
+    fixed = sorted(allowed - {violation_key(v) for v in violations})
+    print(f"検査 {checked}セクション ({mode}, {len(texts)} files) / 違反 {len(violations)}件 = 既知 (許可リスト) {len(known)}件 + 新規 {len(new)}件")
+    if fixed:
+        print(f"  ℹ️ 許可リストにあるが今は違反でない (直った) 行: {len(fixed)}件 → {BASELINE} から消してよい")
+        for k in fixed[:10]:
+            print(f"    - {k}")
+    if new:
+        print(f"\n❌ 許可リストに無い新しい違反 {len(new)}件\n")
+        for v in new:
+            print(f"  - {v}")
+        print("\n  対応: キャラリファ添付ありの画像プロンプトには ``` ブロック内に")
+        print(f"        `{ANATOMY}: clearly visible 5 fingers on each hand ..., anatomically correct joints, realistic grip ...`")
+        print(f"        + 空行 + 末尾文言「{SUFFIX}」 をセットで入れる")
+        sys.exit(1)
+    print(f"✅ 新しい違反なし (既知 {len(known)}件は許可リストで棚上げ中)")
+    sys.exit(0)
+
 if violations:
     print(f"❌ ルール違反 {len(violations)}件 / 検査 {checked}セクション ({mode}, {len(texts)} files)\n")
     for v in violations:

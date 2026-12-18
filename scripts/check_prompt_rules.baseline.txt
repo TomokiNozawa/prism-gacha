@@ -1,0 +1,23 @@
+# check_prompt_rules.py の許可リスト (既存の違反の棚上げ)。 1行 = 違反メッセージの1行目。
+# ここに無い違反だけが scripts/check.sh (CI) で失敗になる。 直したら行を消す (残っていても害は無い)。
+# 再生成: py scripts/check_prompt_rules.py --write-baseline scripts/check_prompt_rules.baseline.txt
+[ルール1 末尾文言] content/prompt/characters/s1c2.md :: 2. `ur_07_ripple_saint.png` — 波紋の聖女 イザベル（覚醒形・虹色の波紋）
+[ルール2 ANATOMY] content/prompt/characters/s1c2.md :: 2. `ur_07_ripple_saint.png` — 波紋の聖女 イザベル（覚醒形・虹色の波紋）
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【11】garudo_vill_arrival.png — 2-5 ガルドとヴィル合流 (重厚な大人合流)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【12】rift_seal.png — 3-4 戦いの終わり (裂け目閉じ、 章の戦闘クライマックス締め)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【13】prisma_twilight.png — エピローグ プリズマの黄昏 (章の締め)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【2】training_ground.png — 1-3 剣術科 朝練
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【3】rooftop_omen.png — 1-4 屋上の昼休み (影喰い予兆)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【4】izabel_descent.png — 2-3 白い光 (イザベル降臨)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【5】rift_emergence.png — 2-6 裂け目
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【6】chisato_awakening.png — 3-2 ちさと覚醒 (山場)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【7】prisma_descent.png — 3-3 虹色の人 (プリズマ降臨)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【8】rooftop_dawn.png — 4-2 屋上で (新しい朝、 章の余韻)
+[ルール2 ANATOMY] content/prompt/locations/s1c1.md :: 【9】breakfast_table.png — 1-2 食堂 (日常の和やかさ)
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【10】ripple_saint_awakening.png — 2-11 波紋の聖女覚醒
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【1】aquasis_entrance.png — 2-7冒頭 (海溝への進入)
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【4】aquasis_throne.png — 2-7後半 (謁見の間)
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【5】aquasis_rift.png — 2-9 (黒い亀裂)
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【6】church_morning.png — 2-1 教会の朝
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【7】serapia_sunset.png — 2-3 港町セラピア (夕暮れ)
+[ルール2 ANATOMY] content/prompt/locations/s1c2.md :: 【9】shadeova_swarm.png — 2-5 影喰いの群れ
